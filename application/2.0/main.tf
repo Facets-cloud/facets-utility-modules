@@ -84,13 +84,106 @@ locals {
   filtered_env_vars = {
     for k, v in local.env_vars :
     k => v
-    if !(contains(local.exclude_env_and_secret_values, v))
+    # Branch on sensitivity so the filter result is never a sensitive bool; a sensitive
+    # condition would mark the whole map and hide every env diff in the plan.
+    if(can(nonsensitive(v)) ? !contains(local.exclude_env_and_secret_values, nonsensitive(v)) : !contains(local.exclude_env_and_secret_values, v))
   }
 
   filtered_all_secrets = {
     for k, v in local.all_secrets :
     k => v
-    if !(contains(local.exclude_env_and_secret_values, v))
+    # Branch on sensitivity so the filter result is never a sensitive bool; a sensitive
+    # condition would mark the whole map and hide every env diff in the plan.
+    if(can(nonsensitive(v)) ? !contains(local.exclude_env_and_secret_values, nonsensitive(v)) : !contains(local.exclude_env_and_secret_values, v))
+  }
+
+  chart_env = merge(
+    lookup(var.environment, "global_variables", {}),
+    local.filtered_env_vars,
+    local.build_id_env,
+    local.filtered_all_secrets,
+    length(local.deployment_id) > 0 ? { deployment_id = local.deployment_id } : {}
+  )
+  # Plain env stays in `values` (diff visible in plans). Sensitive env goes through set_sensitive,
+  # which the helm provider masks in the plan and cloaks in helm_release.metadata.
+  # ponytail: can(nonsensitive(v)) is issensitive() for TF < 1.8 (runner pinned to 1.5.7)
+  env_plain  = { for k, v in local.chart_env : k => v if !can(nonsensitive(v)) }
+  # Keys get the chart's own rename (templates/secrets.yaml: upper | replace "." "_") here, so a dotted
+  # key still reaches the pod under the same name and its set_sensitive path has no "." to break the cloak.
+  env_secret = { for k, v in local.chart_env : upper(replace(k, ".", "_")) => tostring(v) if can(nonsensitive(v)) }
+
+  # Same split for sidecar and init container env.
+  extra_containers = {
+    sidecars        = local.sidecars
+    init_containers = local.init_containers
+  }
+  extra_env_secret = {
+    for kind, cs in local.extra_containers : kind => {
+      for name, c in cs : name => { for k, v in lookup(c, "env", {}) : k => tostring(v) if can(nonsensitive(v)) }
+    }
+  }
+  safe_sidecars        = { for name, c in local.sidecars : name => merge(c, { env = { for k, v in lookup(c, "env", {}) : k => v if !can(nonsensitive(v)) } }) }
+  safe_init_containers = { for name, c in local.init_containers : name => merge(c, { env = { for k, v in lookup(c, "env", {}) : k => v if !can(nonsensitive(v)) } }) }
+
+  # var.values with every env map reduced to its plain part (secrets reach helm only via set_sensitive).
+  adv_common = lookup(lookup(var.values, "advanced", {}), "common", {})
+  adv_chart  = lookup(local.adv_common, "app_chart", {})
+  adv_values = lookup(local.adv_chart, "values", {})
+  # Containers declared under advanced.common.app_chart.values keep rendering next to the spec ones (as on master);
+  # only their env is split the same way.
+  adv_containers = {
+    sidecars        = lookup(local.adv_values, "sidecars", {})
+    init_containers = lookup(local.adv_values, "init_containers", {})
+  }
+  safe_adv_containers = {
+    for kind, cs in local.adv_containers : kind => {
+      for name, c in cs : name => merge(c, { env = { for k, v in lookup(c, "env", {}) : k => v if !can(nonsensitive(v)) } })
+    }
+  }
+  # Secret env of advanced containers, minus keys the spec container of the same name sets
+  # (the spec value wins on master, because the later values block overrides it).
+  adv_env_secret = {
+    for kind, cs in local.adv_containers : kind => {
+      for name, c in cs : name => {
+        for k, v in lookup(c, "env", {}) : k => tostring(v)
+        if can(nonsensitive(v)) && !contains(keys(lookup(lookup(local.extra_containers[kind], name, {}), "env", {})), k)
+      }
+    }
+  }
+  safe_values = merge(var.values, {
+    spec = merge(var.values.spec, { env = {}, sidecars = local.safe_sidecars, init_containers = local.safe_init_containers })
+    advanced = merge(lookup(var.values, "advanced", {}), {
+      common = merge(local.adv_common, {
+        app_chart = merge(local.adv_chart, {
+          values = merge(local.adv_values, local.safe_adv_containers)
+        })
+      })
+    })
+  })
+
+  # helm --set path => secret value, and a reviewer label per path (key names are not secret).
+  sensitive_sets = merge(
+    { for k in try(nonsensitive(keys(local.env_secret)), keys(local.env_secret)) : "spec.env.${k}" => local.env_secret[k] },
+    merge(flatten([
+      for kind, cs in merge(local.adv_env_secret, {}) : [
+        for name, envs in cs : {
+          for k in try(nonsensitive(keys(envs)), keys(envs)) : "advanced.common.app_chart.values.${kind}.${name}.env.${k}" => envs[k]
+        }
+      ]
+    ])...),
+    merge(flatten([
+      for kind, cs in local.extra_env_secret : [
+        for name, envs in cs : {
+          for k in try(nonsensitive(keys(envs)), keys(envs)) : "advanced.common.app_chart.values.${kind}.${name}.env.${k}" => envs[k]
+        }
+      ]
+    ])...)
+  )
+  sensitive_paths = toset(try(nonsensitive(keys(local.sensitive_sets)), keys(local.sensitive_sets)))
+  sensitive_labels = {
+    for p in local.sensitive_paths : (
+      startswith(p, "spec.env.") ? trimprefix(p, "spec.env.") : format("%s/%s/%s", split(".", p)[4], split(".", p)[5], split(".", p)[7])
+    ) => p
   }
 }
 
@@ -108,7 +201,7 @@ resource "helm_release" "app-chart" {
   max_history      = 10
   cleanup_on_fail  = lookup(local.advanced_config, "cleanup_on_fail", true)
   values = [
-    yamlencode(var.values),
+    yamlencode(local.safe_values),
     yamlencode({
       metadata = {
         name        = var.chart_name
@@ -129,13 +222,7 @@ resource "helm_release" "app-chart" {
     }),
     yamlencode({
       spec = {
-        env = merge(
-          lookup(var.environment, "global_variables", {}),
-          local.filtered_env_vars,
-          local.build_id_env,
-          local.filtered_all_secrets,
-          length(local.deployment_id) > 0 ? { deployment_id = local.deployment_id } : {}
-        )
+        env = local.env_plain
       }
     }),
     yamlencode({
@@ -146,14 +233,33 @@ resource "helm_release" "app-chart" {
               tolerations      = local.all_tolerations
               node_selector    = local.node_selector
               pod_distribution = local.pod_distribution
-              init_containers  = local.init_containers
-              sidecars         = local.sidecars
+              init_containers  = local.safe_init_containers
+              sidecars         = local.safe_sidecars
             }
           }
         }
       }
     })
   ]
+
+  dynamic "set_sensitive" {
+    # Key names are not secret; iterate them so a whole-map sensitive mark does not block for_each.
+    for_each = local.sensitive_paths
+    content {
+      name = set_sensitive.value
+      # helm --set parser: escape \ first, then , and {
+      value = replace(replace(replace(local.sensitive_sets[set_sensitive.value], "\\", "\\\\"), ",", "\\,"), "{", "\\{")
+      type  = "string"
+    }
+  }
+
+  lifecycle {
+    precondition {
+      # The provider cloaks metadata by splitting the path on "."; a dotted key would not be cloaked.
+      condition     = alltrue([for p in local.sensitive_paths : can(regex("^[A-Za-z0-9_-]+$", element(split(".", p), length(split(".", p)) - 1))) && length(split(".", p)) == (startswith(p, "spec.env.") ? 3 : 8)])
+      error_message = "Sensitive env keys and the names of containers with sensitive env must match ^[A-Za-z0-9_-]+$ so the helm provider can cloak them."
+    }
+  }
 }
 
 module "sts-pvc" {
@@ -173,4 +279,11 @@ module "sts-pvc" {
     "app.kubernetes.io/instance" = "${var.chart_name}-app-chart"
   }, var.labels)
   cloud_tags = var.environment.cloud_tags
+}
+
+# Plan-only view of the secret env: one line per key, value shown as (sensitive value).
+# A set_sensitive block hides its key name too, so this is where reviewers see which secret was added/changed/removed.
+# Stores a hash, not the secret.
+resource "terraform_data" "sensitive_env_keys" {
+  triggers_replace = { for label, p in local.sensitive_labels : label => sensitive(sha256(local.sensitive_sets[p])) }
 }
