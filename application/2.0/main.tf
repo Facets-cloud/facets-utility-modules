@@ -16,21 +16,22 @@ locals {
   all_secrets_in               = lookup(local.common_advanced, "include_common_env_secrets", false) ? var.environment.secrets : {}
   # environment.secrets can arrive as one sensitive map. Rebuild it from its key names so each value keeps its own
   # mark but the map itself is not marked; a marked map would mark every env entry derived from it, plain ones too.
-  all_secrets                     = { for k in try(nonsensitive(keys(local.all_secrets_in)), keys(local.all_secrets_in)) : k => local.all_secrets_in[k] }
-  advanced_config                 = lookup(local.common_advanced, "app_chart", {})
-  common_environment_variables_in = jsondecode(lookup(local.common_advanced, "include_common_env_variables", false) ? jsonencode(var.environment.common_environment_variables) : jsonencode({}))
-  spec_environment_variables_in   = lookup(var.values.spec, "env", {})
-  global_variables_in             = lookup(var.environment, "global_variables", {})
+  all_secrets                   = { for k in try(nonsensitive(keys(local.all_secrets_in)), keys(local.all_secrets_in)) : k => local.all_secrets_in[k] }
+  advanced_config               = lookup(local.common_advanced, "app_chart", {})
+  spec_environment_variables_in = lookup(var.values.spec, "env", {})
+  global_variables_in           = lookup(var.environment, "global_variables", {})
   # Every env source is rebuilt from its key names: a map passed as one sensitive value would otherwise lose that
   # mark on its values when iterated (HCL unmarks the iterator), and a secret could be classified as plain.
   # Rebuilt, each value carries the map's mark, so every value of a wholly sensitive map counts as secret.
-  common_environment_variables = { for k in try(nonsensitive(keys(local.common_environment_variables_in)), keys(local.common_environment_variables_in)) : k => local.common_environment_variables_in[k] }
-  spec_environment_variables   = { for k in try(nonsensitive(keys(local.spec_environment_variables_in)), keys(local.spec_environment_variables_in)) : k => local.spec_environment_variables_in[k] }
-  global_variables             = { for k in try(nonsensitive(keys(local.global_variables_in)), keys(local.global_variables_in)) : k => local.global_variables_in[k] }
-  env_vars                     = merge(local.common_environment_variables, local.spec_environment_variables)
-  deployment_id                = lookup(local.common_advanced, "pass_deployment_id", false) ? var.environment.deployment_id : ""
-  taints                       = lookup(local.kubernetes_node_pool_details, "taints", [])
-  chart_name                   = lookup(lookup(lookup(var.values, "metadata", {}), "labels", {}), "resourceName", var.chart_name)
+  # No jsonencode/jsondecode round trip here: it turns one sensitive value into a wholly sensitive map.
+  common_environment_variables_keys = lookup(local.common_advanced, "include_common_env_variables", false) ? try(nonsensitive(keys(lookup(var.environment, "common_environment_variables", {}))), keys(lookup(var.environment, "common_environment_variables", {}))) : []
+  common_environment_variables      = { for k in local.common_environment_variables_keys : k => var.environment.common_environment_variables[k] }
+  spec_environment_variables        = { for k in try(nonsensitive(keys(local.spec_environment_variables_in)), keys(local.spec_environment_variables_in)) : k => local.spec_environment_variables_in[k] }
+  global_variables                  = { for k in try(nonsensitive(keys(local.global_variables_in)), keys(local.global_variables_in)) : k => local.global_variables_in[k] }
+  env_vars                          = merge(local.common_environment_variables, local.spec_environment_variables)
+  deployment_id                     = lookup(local.common_advanced, "pass_deployment_id", false) ? var.environment.deployment_id : ""
+  taints                            = lookup(local.kubernetes_node_pool_details, "taints", [])
+  chart_name                        = lookup(lookup(lookup(var.values, "metadata", {}), "labels", {}), "resourceName", var.chart_name)
   parsed_taints = [
     for taint in local.taints : {
       key      = taint.key
@@ -87,8 +88,8 @@ locals {
   sidecars_in        = lookup(var.values.spec, "sidecars", lookup(local.advanced_config_values, "sidecars", {}))
   init_containers_in = lookup(var.values.spec, "init_containers", lookup(local.advanced_config_values, "init_containers", {}))
   # Container env maps rebuilt per key, same reason as the env sources below.
-  sidecars        = { for name, c in local.sidecars_in : name => contains(keys(c), "env") ? merge(c, { env = { for k in try(nonsensitive(keys(c.env)), keys(c.env)) : k => c.env[k] } }) : c }
-  init_containers = { for name, c in local.init_containers_in : name => contains(keys(c), "env") ? merge(c, { env = { for k in try(nonsensitive(keys(c.env)), keys(c.env)) : k => c.env[k] } }) : c }
+  sidecars        = { for name, c in local.sidecars_in : name => contains(keys(c), "env") ? merge(c, { env = { for k in try(nonsensitive(keys(c.env)), keys(c.env), []) : k => c.env[k] } }) : c }
+  init_containers = { for name, c in local.init_containers_in : name => contains(keys(c), "env") ? merge(c, { env = { for k in try(nonsensitive(keys(c.env)), keys(c.env), []) : k => c.env[k] } }) : c }
   exclude_env_and_secret_values = try(
     var.values.advanced.common.app_chart.values.exclude_env_and_secret_values,
     []
@@ -145,7 +146,7 @@ locals {
   adv_values = lookup(local.adv_chart, "values", {})
   adv_containers = {
     for kind in ["sidecars", "init_containers"] : kind => {
-      for name, c in lookup(local.adv_values, kind, {}) : name => contains(keys(c), "env") ? merge(c, { env = { for k in try(nonsensitive(keys(c.env)), keys(c.env)) : k => c.env[k] } }) : c
+      for name, c in lookup(local.adv_values, kind, {}) : name => contains(keys(c), "env") ? merge(c, { env = { for k in try(nonsensitive(keys(c.env)), keys(c.env), []) : k => c.env[k] } }) : c
     }
   }
   safe_adv_containers = {
