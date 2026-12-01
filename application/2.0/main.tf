@@ -137,8 +137,8 @@ locals {
     sidecars        = local.sidecars
     init_containers = local.init_containers
   }
-  safe_sidecars        = { for name, c in local.sidecars : name => merge(c, { env = { for k, v in lookup(c, "env", {}) : k => v if !try(issensitive(v), can(nonsensitive(v))) } }) }
-  safe_init_containers = { for name, c in local.init_containers : name => merge(c, { env = { for k, v in lookup(c, "env", {}) : k => v if !try(issensitive(v), can(nonsensitive(v))) } }) }
+  safe_sidecars        = { for name, c in local.sidecars : name => merge(c, { for e in(contains(keys(c), "env") ? ["env"] : []) : e => { for k, v in c.env : k => v if !try(issensitive(v), can(nonsensitive(v))) } }) }
+  safe_init_containers = { for name, c in local.init_containers : name => merge(c, { for e in(contains(keys(c), "env") ? ["env"] : []) : e => { for k, v in c.env : k => v if !try(issensitive(v), can(nonsensitive(v))) } }) }
 
   # Containers declared under advanced.common.app_chart.values keep rendering next to the spec ones (as on master);
   # only their env is split the same way.
@@ -152,7 +152,7 @@ locals {
   }
   safe_adv_containers = {
     for kind, cs in local.adv_containers : kind => {
-      for name, c in cs : name => merge(c, { env = { for k, v in lookup(c, "env", {}) : k => v if !try(issensitive(v), can(nonsensitive(v))) } })
+      for name, c in cs : name => merge(c, { for e in(contains(keys(c), "env") ? ["env"] : []) : e => { for k, v in c.env : k => v if !try(issensitive(v), can(nonsensitive(v))) } })
     }
   }
   # Env of each container, by key. An advanced container's key that the spec container of the same name also sets
@@ -174,13 +174,14 @@ locals {
     ]
   ])...)
 
-  # var.values with every env map reduced to its plain part.
+  # var.values with every env map reduced to its plain part. The exclude list is dropped: no template reads it, and it
+  # can hold secret values (it would print in plain text, or mark the whole values sensitive).
   safe_values = merge(var.values, {
     spec = merge(var.values.spec, { env = {}, sidecars = local.safe_sidecars, init_containers = local.safe_init_containers })
     advanced = merge(lookup(var.values, "advanced", {}), {
       common = merge(local.adv_common, {
         app_chart = merge(local.adv_chart, {
-          values = merge(local.adv_values, local.safe_adv_containers)
+          values = merge({ for k, v in local.adv_values : k => v if k != "exclude_env_and_secret_values" }, local.safe_adv_containers)
         })
       })
     })
