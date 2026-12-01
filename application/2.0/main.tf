@@ -87,9 +87,10 @@ locals {
   pod_distribution   = lookup(local.advanced_config_values, "pod_distribution", {})
   sidecars_in        = lookup(var.values.spec, "sidecars", lookup(local.advanced_config_values, "sidecars", {}))
   init_containers_in = lookup(var.values.spec, "init_containers", lookup(local.advanced_config_values, "init_containers", {}))
-  # Container env maps rebuilt per key, same reason as the env sources below.
-  sidecars        = { for name, c in local.sidecars_in : name => contains(keys(c), "env") ? merge(c, { env = { for k in try(nonsensitive(keys(c.env)), keys(c.env), []) : k => c.env[k] } }) : c }
-  init_containers = { for name, c in local.init_containers_in : name => contains(keys(c), "env") ? merge(c, { env = { for k in try(nonsensitive(keys(c.env)), keys(c.env), []) : k => c.env[k] } }) : c }
+  # Container env maps rebuilt per key, same reason as the env sources below. The `for e in ...` adds `env` only when the
+  # container has it, so a container without env keeps its exact shape (a ternary would mix two object types).
+  sidecars        = { for name, c in local.sidecars_in : name => merge(c, { for e in(contains(keys(c), "env") ? ["env"] : []) : e => { for k in try(nonsensitive(keys(c.env)), keys(c.env), []) : k => c.env[k] } }) }
+  init_containers = { for name, c in local.init_containers_in : name => merge(c, { for e in(contains(keys(c), "env") ? ["env"] : []) : e => { for k in try(nonsensitive(keys(c.env)), keys(c.env), []) : k => c.env[k] } }) }
   exclude_env_and_secret_values = try(
     var.values.advanced.common.app_chart.values.exclude_env_and_secret_values,
     []
@@ -146,7 +147,7 @@ locals {
   adv_values = lookup(local.adv_chart, "values", {})
   adv_containers = {
     for kind in ["sidecars", "init_containers"] : kind => {
-      for name, c in lookup(local.adv_values, kind, {}) : name => contains(keys(c), "env") ? merge(c, { env = { for k in try(nonsensitive(keys(c.env)), keys(c.env), []) : k => c.env[k] } }) : c
+      for name, c in lookup(local.adv_values, kind, {}) : name => merge(c, { for e in(contains(keys(c), "env") ? ["env"] : []) : e => { for k in try(nonsensitive(keys(c.env)), keys(c.env), []) : k => c.env[k] } })
     }
   }
   safe_adv_containers = {
