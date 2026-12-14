@@ -23,7 +23,7 @@ spec:
     {{- else }}
     - port: {{ $v.port }}
     {{- end }}
-      targetPort: {{ $k | lower | replace "_" "-" }}
+      targetPort: {{ include "app-chart.portName" $k | quote }}
       protocol: {{ $v.protocol | upper }}
       name: {{ printf "%s-%s" $k "svc" | lower | replace "_" "-" }}
       {{- end }}
