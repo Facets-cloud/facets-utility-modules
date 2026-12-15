@@ -20,7 +20,8 @@ locals {
   env_vars                     = merge(local.common_environment_variables, local.spec_environment_variables)
   deployment_id                = lookup(local.common_advanced, "pass_deployment_id", false) ? var.environment.deployment_id : ""
   taints                       = lookup(local.kubernetes_node_pool_details, "taints", [])
-  chart_name                   = lookup(lookup(lookup(var.values, "metadata", {}), "labels", {}), "resourceName", var.chart_name)
+  # metadata/labels can be present but null (optional attributes on the caller side); lookup() on null fails.
+  chart_name                   = try(coalesce(var.values.metadata.labels.resourceName, var.chart_name), var.chart_name)
   parsed_taints = [
     for taint in local.taints : {
       key      = taint.key
