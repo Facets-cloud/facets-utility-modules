@@ -237,11 +237,12 @@ Selector labels
 Container/Service port name for a runtime.ports key. Kubernetes port names must be
 strings and contain a letter; the service modules' schema keys ports by number
 ("8080"), which rendered unquoted as a YAML int and was rejected by the API server.
-Keys starting with a digit get a "p-" prefix ("8080" -> "p-8080"); others are kept.
+Keys that are only digits get a "p-" prefix ("8080" -> "p-8080"). Others are kept ("80-http"), because probes refer
+to the port by that name.
 */}}
 {{- define "app-chart.portName" -}}
 {{- $n := toString . | lower | replace "_" "-" -}}
-{{- if regexMatch "^[0-9]" $n -}}{{ printf "p-%s" $n }}{{- else -}}{{ $n }}{{- end -}}
+{{- if regexMatch "^[0-9]+$" $n -}}{{ printf "p-%s" $n }}{{- else -}}{{ $n }}{{- end -}}
 {{- end -}}
 
 {{- define "app-chart.ports" -}}
