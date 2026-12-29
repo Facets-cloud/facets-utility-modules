@@ -31,7 +31,8 @@ locals {
   env_vars                          = merge(local.common_environment_variables, local.spec_environment_variables)
   deployment_id                     = lookup(local.common_advanced, "pass_deployment_id", false) ? var.environment.deployment_id : ""
   taints                            = lookup(local.kubernetes_node_pool_details, "taints", [])
-  chart_name                        = lookup(lookup(lookup(var.values, "metadata", {}), "labels", {}), "resourceName", var.chart_name)
+  # metadata/labels can be present but null (optional attributes on the caller side); lookup() on null fails.
+  chart_name = try(coalesce(var.values.metadata.labels.resourceName, var.chart_name), var.chart_name)
   parsed_taints = [
     for taint in local.taints : {
       key      = taint.key
@@ -253,17 +254,16 @@ resource "helm_release" "app-chart" {
     })
   ]
 
-  dynamic "set_sensitive" {
-    # One entry per secret env key. Key names are not secret; iterate them so a marked map does not block for_each.
-    # A dynamic block accepts a for_each that is not known during plan (values from resources created in the same release).
-    for_each = local.env_paths
-    content {
-      name = set_sensitive.value
+  # helm provider 3.x: set_sensitive is a list attribute, not a block.
+  # One entry per secret env key. Key names are not secret; iterate them so a marked map does not mark the whole list.
+  set_sensitive = [
+    for p in local.env_paths : {
+      name = p
       # helm --set parser: escape \ first, then , and {
-      value = replace(replace(replace(local.env_sets[set_sensitive.value] == null ? "" : tostring(local.env_sets[set_sensitive.value]), "\\", "\\\\"), ",", "\\,"), "{", "\\{")
+      value = replace(replace(replace(local.env_sets[p] == null ? "" : tostring(local.env_sets[p]), "\\", "\\\\"), ",", "\\,"), "{", "\\{")
       type  = "string"
     }
-  }
+  ]
 
   lifecycle {
     precondition {
@@ -297,7 +297,8 @@ module "sts-pvc" {
 }
 
 # Plan-only view of the secret env: one line per key, value shown as (sensitive value).
-# A set_sensitive block hides its key name too, so this is where reviewers see which secret was added/changed/removed.
+# helm 3.x also prints set_sensitive names, but as a list with full helm paths; this map shows by key which secret was
+# added/changed/removed.
 # Stores a hash, not the secret.
 resource "terraform_data" "sensitive_env_keys" {
   triggers_replace = {

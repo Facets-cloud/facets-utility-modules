@@ -210,11 +210,22 @@ requests:
 {{/*
 Selector labels
 */}}
+{{/*
+Container/Service port name for a runtime.ports key. Kubernetes port names must be
+strings and contain a letter; the service modules' schema keys ports by number
+("8080"), which rendered unquoted as a YAML int and was rejected by the API server.
+Keys starting with a digit get a "p-" prefix ("8080" -> "p-8080"); others are kept.
+*/}}
+{{- define "app-chart.portName" -}}
+{{- $n := toString . | lower | replace "_" "-" -}}
+{{- if regexMatch "^[0-9]" $n -}}{{ printf "p-%s" $n }}{{- else -}}{{ $n }}{{- end -}}
+{{- end -}}
+
 {{- define "app-chart.ports" -}}
 {{- range $k, $v := .Values.spec.runtime.ports }}
 {{- with . }}
 - containerPort: {{ .port }}
-  name: {{ $k | lower | replace "_" "-" }}
+  name: {{ include "app-chart.portName" $k | quote }}
 {{- end }}
 {{- end }}
 {{- end -}}
@@ -786,7 +797,7 @@ Add sidecars to all the kubernetes objects that will inherit from the module cha
   ports:
   {{- range $a, $b := $v.runtime.ports }}
   - containerPort: {{ $b.port }}
-    name: {{ $a | lower | replace "_" "-" }}
+    name: {{ include "app-chart.portName" $a | quote }}
   {{- end }}
 {{- end }}
 {{- end }}
