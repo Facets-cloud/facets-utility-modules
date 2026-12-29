@@ -58,12 +58,35 @@ Add imagepullsecrets to all the kubernetes objects that will inherit from the mo
 {{- end -}}
 
 {{/*
+Secret env as JSON: {main: {KEY: value}, sidecars: {<name>: {KEY: value}}, init_containers: {<name>: {KEY: value}}}.
+The module sends all of it in one base64 value, so the helm provider can always mask it.
+*/}}
+{{- define "app-chart.secretEnv" -}}
+{{- .Values.secret_env_blob | default "e30=" | b64dec | mustFromJson | toJson -}}
+{{- end -}}
+
+{{/*
+Merge two env maps, returned as JSON. Args: list <plain env> <secret env>. The secret one wins, also when it is empty
+(sprig merge/mergeOverwrite skip empty values).
+*/}}
+{{- define "app-chart.mergeEnv" -}}
+{{- $env := dict -}}
+{{- range . -}}
+{{- range $k, $v := . -}}
+{{- $_ := set $env $k $v -}}
+{{- end -}}
+{{- end -}}
+{{- $env | toJson -}}
+{{- end -}}
+
+{{/*
 Inject env variables to the respecitve containers
 */}}
 {{- define "app-chart.env" -}}
 {{- $name := .Values.metadata.name -}}
 {{- $allowDots := default false .Values.advanced.common.app_chart.values.allow_dots_in_env -}}
-{{- range $k, $v := .Values.spec.env }}
+{{- $secretEnv := include "app-chart.secretEnv" . | fromJson -}}
+{{- range $k, $v := include "app-chart.mergeEnv" (list .Values.spec.env $secretEnv.main) | fromJson }}
 {{- if and (regexMatch "[.]" $k) (not $allowDots) }}
 {{- $K := $k | upper | replace "." "_" }}
 - name: {{ $K }}
@@ -685,12 +708,13 @@ Add sidecars to all the kubernetes objects that will inherit from the module cha
 {{- $resource = lookup $apiVersion $kind $namespace $resourceName -}}
 {{- end -}}
 
+{{- $secretEnv := include "app-chart.secretEnv" . | fromJson -}}
 {{- range $k, $v := .Values.advanced.common.app_chart.values.sidecars }}
 - name: {{ $k }}
   image: {{ $v.image }}
   {{- if or (hasKey $v "env") ( hasKey $v  "additional_k8s_env") }}
   env:
-  {{- range $envName, $envValue := $v.env }}
+  {{- range $envName, $envValue := include "app-chart.mergeEnv" (list $v.env (dig "sidecars" $k (dict) $secretEnv)) | fromJson }}
   - name: {{ $envName | quote }}
     value: {{ $envValue | quote }}
   {{- end }}
@@ -951,12 +975,13 @@ Mount Additional volumes in Volume Mount for all type of kubernetes objects
 Add initContainers to the kubernetes deployments that will inherit from the module chart
 */}}
 {{- define "app-chart.initContainers" -}}
+{{- $secretEnv := include "app-chart.secretEnv" . | fromJson -}}
 {{- range $k, $v := .Values.advanced.common.app_chart.values.init_containers }}
 - name: {{ $k }}
   image: {{ $v.image }}
   {{- if or (hasKey $v "env") (hasKey $v  "additional_k8s_env") }}
   env:
-  {{- range $envName, $envValue := $v.env }}
+  {{- range $envName, $envValue := include "app-chart.mergeEnv" (list $v.env (dig "init_containers" $k (dict) $secretEnv)) | fromJson }}
   - name: {{ $envName | quote }}
     value: {{ $envValue | quote }}
   {{- end }}
