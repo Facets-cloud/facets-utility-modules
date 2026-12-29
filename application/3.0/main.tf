@@ -123,6 +123,9 @@ locals {
   # - Plain values go to `values`, so their diffs stay readable in plans.
   # - Secret values go only through set_sensitive, all in ONE entry (secret_env_blob below), masked in the plan and in
   #   helm_release.metadata.
+  # - The chart puts them in two Secrets: <name>-secret (main container) and, only when a sidecar or init container has
+  #   secret env, <name>-secret-containers (data keys <sidecars|init_containers>.<container>.<key>). The pod spec only
+  #   refers to them, so no secret shows in the rendered manifest either (helm provider `experiments.manifest`).
   # - Secret = issensitive() where it exists (TF >= 1.8, OpenTofu); can(nonsensitive()) on older TF.
   #   On TF 1.7.x nonsensitive() accepts plain values, so plain env would be treated as secret there (masked, not leaked).
   # - Keys are sent as they are. The chart renames dotted ones (upper | replace "." "_" unless allow_dots_in_env) while it

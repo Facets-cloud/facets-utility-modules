@@ -80,6 +80,46 @@ Merge two env maps, returned as JSON. Args: list <plain env> <secret env>. The s
 {{- end -}}
 
 {{/*
+Name of the Secret with the sidecar and init container secret env (container-secret.yaml). It does not end in "-secret",
+so it cannot be the main Secret (<name>-secret) of another service.
+*/}}
+{{- define "app-chart.containerSecretName" -}}
+{{ .Values.metadata.name }}-secret-containers
+{{- end -}}
+
+{{/*
+Env of one sidecar or init container. Args: list <root> <sidecars|init_containers> <container name> <plain env>.
+Plain env stays inline. Secret env is a secretKeyRef, so no secret value is in the pod spec. Kubernetes expands $(VAR)
+only in inline values: a secret that contains $(VAR) reaches the container as is, like in the main container.
+*/}}
+{{- define "app-chart.containerEnv" -}}
+{{- $root := index . 0 -}}
+{{- $kind := index . 1 -}}
+{{- $container := index . 2 -}}
+{{- $secret := dig $kind $container (dict) (include "app-chart.secretEnv" $root | fromJson) -}}
+{{- range $k, $v := include "app-chart.mergeEnv" (list (index . 3) $secret) | fromJson }}
+- name: {{ $k | quote }}
+  {{- if hasKey $secret $k }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "app-chart.containerSecretName" $root }}
+      key: {{ printf "%s.%s.%s" $kind $container $k | quote }}
+  {{- else }}
+  value: {{ $v | quote }}
+  {{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Pod annotation that restarts the pods when a sidecar or init container secret changes. Empty without such secrets.
+*/}}
+{{- define "app-chart.containerSecretChecksum" -}}
+{{- with include (print .Template.BasePath "/container-secret.yaml") . | trim -}}
+checksum/container-secret: {{ . | sha256sum }}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Inject env variables to the respecitve containers
 */}}
 {{- define "app-chart.env" -}}
@@ -709,15 +749,13 @@ Add sidecars to all the kubernetes objects that will inherit from the module cha
 {{- $resource = lookup $apiVersion $kind $namespace $resourceName -}}
 {{- end -}}
 
-{{- $secretEnv := include "app-chart.secretEnv" . | fromJson -}}
 {{- range $k, $v := .Values.advanced.common.app_chart.values.sidecars }}
 - name: {{ $k }}
   image: {{ $v.image }}
   {{- if or (hasKey $v "env") ( hasKey $v  "additional_k8s_env") }}
   env:
-  {{- range $envName, $envValue := include "app-chart.mergeEnv" (list $v.env (dig "sidecars" $k (dict) $secretEnv)) | fromJson }}
-  - name: {{ $envName | quote }}
-    value: {{ $envValue | quote }}
+  {{- with include "app-chart.containerEnv" (list $ "sidecars" $k $v.env) }}
+  {{- . | trim | nindent 2 }}
   {{- end }}
   {{- if and ( hasKey $v  "additional_k8s_env") (gt (len $v.additional_k8s_env) 0) }}
   {{- toYaml $v.additional_k8s_env | nindent 2 }}
@@ -976,15 +1014,13 @@ Mount Additional volumes in Volume Mount for all type of kubernetes objects
 Add initContainers to the kubernetes deployments that will inherit from the module chart
 */}}
 {{- define "app-chart.initContainers" -}}
-{{- $secretEnv := include "app-chart.secretEnv" . | fromJson -}}
 {{- range $k, $v := .Values.advanced.common.app_chart.values.init_containers }}
 - name: {{ $k }}
   image: {{ $v.image }}
   {{- if or (hasKey $v "env") (hasKey $v  "additional_k8s_env") }}
   env:
-  {{- range $envName, $envValue := include "app-chart.mergeEnv" (list $v.env (dig "init_containers" $k (dict) $secretEnv)) | fromJson }}
-  - name: {{ $envName | quote }}
-    value: {{ $envValue | quote }}
+  {{- with include "app-chart.containerEnv" (list $ "init_containers" $k $v.env) }}
+  {{- . | trim | nindent 2 }}
   {{- end }}
   {{- if and ( hasKey $v  "additional_k8s_env") (gt (len $v.additional_k8s_env) 0) }}
   {{- toYaml $v.additional_k8s_env | nindent 2 }}

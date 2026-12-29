@@ -69,6 +69,9 @@ spec:
       {{- if ( hasKey .Values.metadata "annotations" ) }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/secrets.yaml") . | sha256sum }}
+        {{- with include "app-chart.containerSecretChecksum" . }}
+        {{ . }}
+        {{- end }}
         {{- include "app-chart.metadataAnnotations" . | nindent 8 }} 
       {{- end }}
     spec:

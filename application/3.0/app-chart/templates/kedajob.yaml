@@ -23,6 +23,9 @@ spec:
         {{- if ( hasKey .Values.metadata "annotations" ) }}
         annotations:
           {{- include "app-chart.metadataAnnotations" . | nindent 10 }}
+          {{- with include "app-chart.containerSecretChecksum" . }}
+          {{ . }}
+          {{- end }}
         {{- end }}
       spec:
         restartPolicy: Never
