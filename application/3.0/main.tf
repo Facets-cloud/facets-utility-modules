@@ -125,14 +125,11 @@ locals {
   #   helm_release.metadata.
   # - Secret = issensitive() where it exists (TF >= 1.8, OpenTofu); can(nonsensitive()) on older TF.
   #   On TF 1.7.x nonsensitive() accepts plain values, so plain env would be treated as secret there (masked, not leaked).
-  # - A dotted secret key takes the chart's own rename here (templates/_helpers.tpl and secrets.yaml: upper | replace
-  #   "." "_" unless allow_dots_in_env), so it reaches the pod under the same name as before. Other keys keep their name.
+  # - Keys are sent as they are. The chart renames dotted ones (upper | replace "." "_" unless allow_dots_in_env) while it
+  #   renders; renaming a secret key here would change the key order, and with it the pod template, against 2.0.
   allow_dots_in_env = lookup(local.adv_values, "allow_dots_in_env", false)
   env_plain         = { for k, v in local.chart_env : k => v if !try(issensitive(v), can(nonsensitive(v))) }
-  main_secret_env = {
-    for k, v in local.chart_env : (length(regexall("[.]", k)) > 0 && !local.allow_dots_in_env ? upper(replace(k, ".", "_")) : k) => v
-    if try(issensitive(v), can(nonsensitive(v)))
-  }
+  main_secret_env   = { for k, v in local.chart_env : k => v if try(issensitive(v), can(nonsensitive(v))) }
 
   extra_containers = {
     sidecars        = local.sidecars
@@ -191,8 +188,12 @@ locals {
     init_containers = { for name, env in local.container_secret_env.init_containers : name => { for k, v in env : k => v == null ? "" : tostring(v) } }
   })))
 
-  # Reviewer label => secret value: the key for main env, <kind>/<container>/<key> for sidecars and init containers.
-  secret_env_by_label = merge(local.main_secret_env, flatten([
+  # Reviewer label => secret value: the key as the pod sees it for main env, <kind>/<container>/<key> for sidecars and
+  # init containers.
+  main_secret_env_by_label = {
+    for k, v in local.main_secret_env : (length(regexall("[.]", k)) > 0 && !local.allow_dots_in_env ? upper(replace(k, ".", "_")) : k) => v
+  }
+  secret_env_by_label = merge(local.main_secret_env_by_label, flatten([
     for kind, cs in local.container_secret_env : [
       for name, env in cs : { for k, v in env : "${kind}/${name}/${k}" => v }
     ]
