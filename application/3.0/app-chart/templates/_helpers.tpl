@@ -96,11 +96,12 @@ only in inline values: a secret that contains $(VAR) reaches the container as is
 Data key in the container Secret for one sidecar/init secret env var: <sidecars|init_containers>.<container>.<env key>.
 Kubernetes Secret keys allow only [-._a-zA-Z0-9] and at most 253 characters, while env names may be longer or use other
 characters. Such a key becomes <kind>.<container>.sha256-<hash of the env key>, at most 150 characters. The env var keeps
-its own name; only the Secret key changes. Used by container-secret.yaml and app-chart.containerEnv, so both agree.
+its own name; only the Secret key changes.
+An env key that itself looks like sha256-<64 hex> is hashed too, so it can never equal another key's hashed form. Used by container-secret.yaml and app-chart.containerEnv, so both agree.
 */}}
 {{- define "app-chart.containerSecretKey" -}}
 {{- $raw := printf "%s.%s.%s" (index . 0) (index . 1) (index . 2) -}}
-{{- if and (le (len $raw) 253) (regexMatch "^[-._a-zA-Z0-9]+$" $raw) -}}
+{{- if and (le (len $raw) 253) (regexMatch "^[-._a-zA-Z0-9]+$" $raw) (not (regexMatch "^sha256-[0-9a-f]{64}$" (index . 2))) -}}
 {{- $raw -}}
 {{- else -}}
 {{- printf "%s.%s.sha256-%s" (index . 0) (index . 1) (sha256sum (index . 2)) -}}

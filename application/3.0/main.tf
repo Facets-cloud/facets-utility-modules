@@ -20,13 +20,15 @@ locals {
   advanced_config               = lookup(local.common_advanced, "app_chart", {})
   spec_environment_variables_in = lookup(var.values.spec, "env", {})
   global_variables_in           = lookup(var.environment, "global_variables", {})
+  # A null env, sidecars or init_containers (optional attribute left unset by the caller) counts as empty, as on 2.0:
+  # keys(null) fails, so each rebuild below falls back to [].
   # Every env source is rebuilt from its key names: a map passed as one sensitive value would otherwise lose that
   # mark on its values when iterated (HCL unmarks the iterator), and a secret could be classified as plain.
   # Rebuilt, each value carries the map's mark, so every value of a wholly sensitive map counts as secret.
   # No jsonencode/jsondecode round trip here: it turns one sensitive value into a wholly sensitive map.
   common_environment_variables_keys = lookup(local.common_advanced, "include_common_env_variables", false) ? try(nonsensitive(keys(lookup(var.environment, "common_environment_variables", {}))), keys(lookup(var.environment, "common_environment_variables", {}))) : []
   common_environment_variables      = { for k in local.common_environment_variables_keys : k => var.environment.common_environment_variables[k] }
-  spec_environment_variables        = { for k in try(nonsensitive(keys(local.spec_environment_variables_in)), keys(local.spec_environment_variables_in)) : k => local.spec_environment_variables_in[k] }
+  spec_environment_variables        = { for k in try(nonsensitive(keys(local.spec_environment_variables_in)), keys(local.spec_environment_variables_in), []) : k => local.spec_environment_variables_in[k] }
   global_variables                  = { for k in try(nonsensitive(keys(local.global_variables_in)), keys(local.global_variables_in)) : k => local.global_variables_in[k] }
   env_vars                          = merge(local.common_environment_variables, local.spec_environment_variables)
   deployment_id                     = lookup(local.common_advanced, "pass_deployment_id", false) ? var.environment.deployment_id : ""
@@ -85,9 +87,13 @@ locals {
       for pvc_name, pvc_spec in local.pvcs : "${pvc_name}-vol-${var.chart_name}-${idx}" => merge(pvc_spec, { index = idx })
   }]), 0, local.instance_count)...) : {}
 
-  pod_distribution   = lookup(local.advanced_config_values, "pod_distribution", {})
-  sidecars_in        = lookup(var.values.spec, "sidecars", lookup(local.advanced_config_values, "sidecars", {}))
-  init_containers_in = lookup(var.values.spec, "init_containers", lookup(local.advanced_config_values, "init_containers", {}))
+  pod_distribution    = lookup(local.advanced_config_values, "pod_distribution", {})
+  sidecars_raw        = lookup(var.values.spec, "sidecars", lookup(local.advanced_config_values, "sidecars", {}))
+  init_containers_raw = lookup(var.values.spec, "init_containers", lookup(local.advanced_config_values, "init_containers", {}))
+  # Rebuilt by key names at the map and the container level: if the caller passes the whole map (or one container) as one
+  # sensitive value, iterating it would unmark its env values and their secrets would count as plain.
+  sidecars_in        = { for n in try(nonsensitive(keys(local.sidecars_raw)), keys(local.sidecars_raw), []) : n => { for a in try(nonsensitive(keys(local.sidecars_raw[n])), keys(local.sidecars_raw[n]), []) : a => local.sidecars_raw[n][a] } }
+  init_containers_in = { for n in try(nonsensitive(keys(local.init_containers_raw)), keys(local.init_containers_raw), []) : n => { for a in try(nonsensitive(keys(local.init_containers_raw[n])), keys(local.init_containers_raw[n]), []) : a => local.init_containers_raw[n][a] } }
   # Container env maps rebuilt per key, same reason as the env sources below. The `for e in ...` adds `env` only when the
   # container has it, so a container without env keeps its exact shape (a ternary would mix two object types).
   sidecars        = { for name, c in local.sidecars_in : name => merge(c, { for e in(contains(keys(c), "env") ? ["env"] : []) : e => { for k in try(nonsensitive(keys(c.env)), keys(c.env), []) : k => c.env[k] } }) }
@@ -143,12 +149,18 @@ locals {
 
   # Containers declared under advanced.common.app_chart.values keep rendering next to the spec ones (as on master);
   # only their env is split the same way.
-  adv_common = lookup(lookup(var.values, "advanced", {}), "common", {})
-  adv_chart  = lookup(local.adv_common, "app_chart", {})
-  adv_values = lookup(local.adv_chart, "values", {})
+  adv_common         = lookup(lookup(var.values, "advanced", {}), "common", {})
+  adv_chart          = lookup(local.adv_common, "app_chart", {})
+  adv_values         = lookup(local.adv_chart, "values", {})
+  adv_containers_raw = { for kind in ["sidecars", "init_containers"] : kind => lookup(local.adv_values, kind, {}) }
+  adv_containers_in = {
+    for kind, raw in local.adv_containers_raw : kind => {
+      for n in try(nonsensitive(keys(raw)), keys(raw), []) : n => { for a in try(nonsensitive(keys(raw[n])), keys(raw[n]), []) : a => raw[n][a] }
+    }
+  }
   adv_containers = {
     for kind in ["sidecars", "init_containers"] : kind => {
-      for name, c in lookup(local.adv_values, kind, {}) : name => merge(c, { for e in(contains(keys(c), "env") ? ["env"] : []) : e => { for k in try(nonsensitive(keys(c.env)), keys(c.env), []) : k => c.env[k] } })
+      for name, c in local.adv_containers_in[kind] : name => merge(c, { for e in(contains(keys(c), "env") ? ["env"] : []) : e => { for k in try(nonsensitive(keys(c.env)), keys(c.env), []) : k => c.env[k] } })
     }
   }
   safe_adv_containers = {
@@ -191,12 +203,9 @@ locals {
     init_containers = { for name, env in local.container_secret_env.init_containers : name => { for k, v in env : k => v == null ? "" : tostring(v) } }
   })))
 
-  # Reviewer label => secret value: the key as the pod sees it for main env, <kind>/<container>/<key> for sidecars and
-  # init containers.
-  main_secret_env_by_label = {
-    for k, v in local.main_secret_env : (length(regexall("[.]", k)) > 0 && !local.allow_dots_in_env ? upper(replace(k, ".", "_")) : k) => v
-  }
-  secret_env_by_label = merge(local.main_secret_env_by_label, flatten([
+  # Reviewer label => secret value: the key as the caller wrote it for main env, <kind>/<container>/<key> for sidecars
+  # and init containers. Not the renamed key: a.b and A_B would both become A_B and collide.
+  secret_env_by_label = merge(local.main_secret_env, flatten([
     for kind, cs in local.container_secret_env : [
       for name, env in cs : { for k, v in env : "${kind}/${name}/${k}" => v }
     ]
@@ -216,6 +225,10 @@ resource "helm_release" "app-chart" {
   atomic           = lookup(local.advanced_config, "atomic", false)
   max_history      = 10
   cleanup_on_fail  = lookup(local.advanced_config, "cleanup_on_fail", true)
+  # Provider 3.x saves nothing in state when a first install fails, but the failed Helm release stays in the cluster, so a
+  # retry would stop with "cannot re-use a name that is still in use". replace lets an install reuse the name only when
+  # the existing release is failed or uninstalled; a deployed release with the same name still makes the install fail.
+  replace = true
   values = [
     yamlencode(local.safe_values),
     yamlencode({
